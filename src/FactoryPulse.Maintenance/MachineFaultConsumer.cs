@@ -21,12 +21,13 @@ public sealed class MachineFaultConsumer(MaintenanceDbContext db, ILogger<Machin
         }
 
         machine.Status = MachineStatus.Down;
-        machine.FaultCount++;
-        machine.LastFaultAt = fault.At;
 
+        // Telemetry repeats MachineFault while the machine is down; only the first one opens a ticket.
         var hasOpenTicket = await db.Tickets.AnyAsync(t => t.MachineId == fault.MachineId && t.Status == TicketStatus.Open, ct);
         if (!hasOpenTicket)
         {
+            machine.FaultCount++;
+            machine.LastFaultAt = fault.At;
             var ticket = new Ticket
             {
                 Id = Guid.NewGuid(),

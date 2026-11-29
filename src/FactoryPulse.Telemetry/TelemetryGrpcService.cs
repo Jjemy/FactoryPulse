@@ -47,19 +47,26 @@ public sealed class TelemetryGrpcService(IPublishEndpoint bus,
         var at = DateTimeOffset.FromUnixTimeMilliseconds(reading.TimestampUnixMs).UtcDateTime;
         var reason = CheckLimits(reading);
 
-        if (reason is not null)
+        if (reason is not null && faults.MarkFaulted(reading.MachineId, reason, reading.Temperature, reading.Vibration))
         {
-            if (faults.MarkFaulted(reading.MachineId))
+            logger.LogWarning("FAULT on {Machine} ({Line}): {Reason}", reading.MachineId, reading.LineId, reason);
+            await bus.Publish(new MachineFault(reading.MachineId, reading.LineId, reason, reading.Temperature, reading.Vibration, at), ct);
+            return;
+        }
+
+        // A faulted machine stays down until a technician closes its ticket.
+        if (faults.IsFaulted(reading.MachineId))
+        {
+            var reminder = faults.TakeDueReminder(reading.MachineId, TimeSpan.FromSeconds(_limits.FaultReminderSeconds));
+            if (reminder is not null)
             {
-                logger.LogWarning("FAULT on {Machine} ({Line}): {Reason}", reading.MachineId, reading.LineId, reason);
-                await bus.Publish(new MachineFault(reading.MachineId, reading.LineId, reason, reading.Temperature, reading.Vibration, at), ct);
+                await bus.Publish(new MachineFault(reading.MachineId, reading.LineId, reminder.Reason, reminder.Temperature, reminder.Vibration, at), ct);
             }
 
             return;
         }
 
-        // A faulted machine stays down until a technician closes its ticket.
-        if (faults.IsFaulted(reading.MachineId) || reading.UnitsProduced <= 0)
+        if (reason is not null || reading.UnitsProduced <= 0)
         {
             return;
         }

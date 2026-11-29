@@ -93,6 +93,10 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      production:              # their queues exist before the first MachineFault is published
+        condition: service_started
+      maintenance:
+        condition: service_started
 
   simulator:
     image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-simulator:${TAG:-latest}

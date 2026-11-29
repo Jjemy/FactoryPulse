@@ -291,6 +291,7 @@ Invoke-RestMethod "http://localhost:5002/api/inventory"
 | Setting | Default | Where |
 |---|---|---|
 | `Telemetry__MaxTemperature` / `Telemetry__MaxVibration` | 90 / 8 | Telemetry |
+| `Telemetry__FaultReminderSeconds` | 60 (republish `MachineFault` while the machine is still down) | Telemetry |
 | `Simulator__FaultProbability` | 0.003 per reading | Simulator |
 | `Simulator__IntervalMs` | 1000 | Simulator |
 | `Simulator__Lines` | `LINE-1,LINE-2` (each machine picks one from its name) | Simulator |
@@ -302,6 +303,7 @@ Invoke-RestMethod "http://localhost:5002/api/inventory"
 - Production processes all its events on one queue, **one message at a time**, so progress, pause and resume updates to the same order never race. That is also why Production runs with 1 replica.
 - Telemetry is stateless except for an in-memory "faulted machines" set. Every replica gets its own temporary queue for `MachineRepaired`, so all replicas clear the fault.
 - Reservations are idempotent per work order, so retrying `ReserveMaterials` never double-reserves.
+- While a machine is down, Telemetry republishes `MachineFault` every 60 s. Consumers ignore repeats (one open ticket per machine), so a fault raised before Maintenance or Production had created their queues (e.g. on the very first start) is still handled.
 - Schema is created with `EnsureCreated` (no migrations) to keep the project small.
 
 ## Security notes
