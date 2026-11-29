@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: factorypulse
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: factorypulse-config
+  namespace: factorypulse
+data:
+  RabbitMq__Host: rabbitmq
+  Services__InventoryGrpc: http://inventory:8081
+  Simulator__TelemetryUrl: http://telemetry:8081
+  Simulator__Lines: LINE-1,LINE-2
+  Telemetry__MaxTemperature: "90"
+  Telemetry__MaxVibration: "8"
+# The Secret "factorypulse-secrets" (key MSSQL_SA_PASSWORD) is created by deploy-k8s.ps1 from .env

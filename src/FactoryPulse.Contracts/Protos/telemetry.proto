@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+option csharp_namespace = "FactoryPulse.Contracts.Grpc";
+
+package factorypulse.telemetry;
+
+// Client-streaming RPC: every machine keeps one long-lived stream open and
+// pushes a reading every second.
+service TelemetryGrpc {
+  rpc StreamReadings (stream MachineReading) returns (StreamAck);
+}
+
+message MachineReading {
+  string machine_id = 1;
+  string line_id = 2;
+  double temperature = 3;
+  double vibration = 4;
+  int32 units_produced = 5;
+  int64 timestamp_unix_ms = 6;
+}
+
+message StreamAck {
+  int32 readings_received = 1;
+}

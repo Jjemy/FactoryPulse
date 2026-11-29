@@ -1,0 +1,23 @@
+# Every pod is one machine on the factory floor (machine id = pod name).
+# Grow the factory with: kubectl -n factorypulse scale deployment simulator --replicas=10
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: simulator
+  namespace: factorypulse
+spec:
+  replicas: 4
+  selector:
+    matchLabels: { app: simulator }
+  template:
+    metadata:
+      labels: { app: simulator }
+    spec:
+      containers:
+        - name: simulator
+          image: ${DOCKERHUB_USER}/factorypulse-simulator:${TAG}
+          envFrom:
+            - configMapRef: { name: factorypulse-config }
+          resources:
+            requests: { memory: 48Mi, cpu: 10m }
+            limits: { memory: 128Mi }

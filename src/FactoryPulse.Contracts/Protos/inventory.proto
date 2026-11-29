@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+option csharp_namespace = "FactoryPulse.Contracts.Grpc";
+
+package factorypulse.inventory;
+
+// Called synchronously by the Production service when a work order starts:
+// "do we have enough raw material for this order? If yes, hold it for me."
+service InventoryGrpc {
+  rpc ReserveMaterials (ReserveMaterialsRequest) returns (ReserveMaterialsReply);
+}
+
+message MaterialLine {
+  string sku = 1;
+  double quantity = 2;
+}
+
+message ReserveMaterialsRequest {
+  string work_order_id = 1;
+  repeated MaterialLine lines = 2;
+}
+
+message ReserveMaterialsReply {
+  bool success = 1;
+  string reason = 2;
+}

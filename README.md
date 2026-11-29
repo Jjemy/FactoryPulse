@@ -1,0 +1,312 @@
+# FactoryPulse — Smart Factory Floor Monitor
+
+A small but realistic **manufacturing execution system (MES)** built as microservices with
+**.NET 9, gRPC, RabbitMQ (MassTransit), SQL Server, Docker, Kubernetes and Ingress NGINX**.
+
+A factory has production lines with machines on them. FactoryPulse:
+
+- plans **work orders** ("make 500 bottles on LINE-1") and reserves the raw material they need,
+- receives a **live telemetry stream** from every machine (temperature, vibration, units produced),
+- tracks **work-order progress** from the units the machines report,
+- detects **overheating / high vibration**, **pauses the line** and **opens a maintenance ticket** automatically,
+- **resumes the line** when a technician closes the ticket,
+- **consumes the raw material** when the order completes, and unblocks orders when stock is refilled.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    client([Planner / Technician<br/>curl · Postman])
+    subgraph k8s[Kubernetes namespace: factorypulse]
+        ingress{{Ingress NGINX<br/>factorypulse.local}}
+
+        subgraph floor[Factory floor]
+            sim1[[Simulator pod<br/>machine 1]]
+            sim2[[Simulator pod<br/>machine 2]]
+            simN[[Simulator pod<br/>machine N]]
+        end
+
+        telemetry[Telemetry Service<br/>gRPC server]
+        production[Production Service<br/>work orders · REST]
+        inventory[Inventory Service<br/>REST + gRPC server]
+        maintenance[Maintenance Service<br/>tickets · REST]
+        rabbit[(RabbitMQ)]
+        sql[(SQL Server<br/>3 databases)]
+    end
+
+    client -->|HTTP| ingress
+    ingress -->|/api/workorders| production
+    ingress -->|/api/inventory| inventory
+    ingress -->|/api/maintenance| maintenance
+
+    sim1 & sim2 & simN ==>|gRPC client stream<br/>MachineReading every 1s| telemetry
+    production -->|gRPC unary<br/>ReserveMaterials| inventory
+
+    telemetry -. UnitsProduced<br/>MachineFault .-> rabbit
+    maintenance -. MachineRepaired .-> rabbit
+    production -. WorkOrderCompleted .-> rabbit
+    inventory -. MaterialsRestocked .-> rabbit
+
+    rabbit -. events .-> production
+    rabbit -. MachineFault .-> maintenance
+    rabbit -. WorkOrderCompleted .-> inventory
+    rabbit -. MachineRepaired .-> telemetry
+
+    production --- sql
+    inventory --- sql
+    maintenance --- sql
+```
+
+| Service | Business role | Talks via | Database |
+|---|---|---|---|
+| **Simulator** | Fake machines. Each pod is one machine; normally 60–75 °C producing 1–3 units/s, sometimes overheats | gRPC **client-streaming** → Telemetry | — |
+| **Telemetry** | Receives readings, checks limits (temp > 90 °C, vibration > 8 mm/s) | gRPC server, publishes events | — (stateless) |
+| **Production** | Work orders: create → reserve material → track progress → pause / resume → complete | REST, gRPC client, consumer | `FactoryPulse_Production` |
+| **Inventory** | Raw material stock and reservations | REST, gRPC server, consumer | `FactoryPulse_Inventory` |
+| **Maintenance** | Machines Up/Down and repair tickets | REST, consumer | `FactoryPulse_Maintenance` |
+
+### Why each technology is used where it is
+
+- **gRPC unary**: Production must know *right now* whether material is available before starting an order, so it calls Inventory synchronously.
+- **gRPC client streaming**: every machine keeps one long-lived HTTP/2 stream open and pushes a reading per second. That is cheaper than one HTTP request per reading.
+- **RabbitMQ**: everything that only *reacts* to something (progress, faults, repairs, completion, restock) is an asynchronous event, so services stay decoupled. MassTransit creates one exchange per event type, and each consuming service gets its own queue, so one `MachineFault` reaches both Production and Maintenance.
+- **Ingress NGINX**: one public entry point that routes by path. gRPC stays internal to the cluster.
+- **Kubernetes**: one Deployment + Service per microservice. The simulator Deployment *is* the factory floor (`kubectl scale` adds machines), and Telemetry scales horizontally because it is stateless.
+- **SQL Server**: one database per service (database-per-service pattern) on one SQL Server instance. EF Core creates the schema and seed data on first start.
+
+---
+
+## Business flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Planner
+    actor Technician
+    participant P as Production
+    participant I as Inventory
+    participant M as Machine (Simulator)
+    participant T as Telemetry
+    participant MQ as RabbitMQ
+    participant MT as Maintenance
+
+    Planner->>P: POST /api/workorders {BOTTLE, 500, LINE-1}
+    P->>I: gRPC ReserveMaterials(10 kg plastic, 500 caps, 500 labels)
+    alt enough stock
+        I-->>P: success → order Started
+    else shortage
+        I-->>P: failure + reason → order Blocked
+    end
+
+    loop every second
+        M->>T: gRPC stream MachineReading(temp, vibration, units)
+        T->>MQ: UnitsProduced
+        MQ->>P: progress 320/500
+    end
+
+    M->>T: MachineReading(temp = 97 °C)
+    T->>MQ: MachineFault (only once per fault)
+    par
+        MQ->>P: pause all Started orders on LINE-1
+    and
+        MQ->>MT: machine Down + open ticket
+    end
+    Note over T: units from the faulted machine are ignored until it is repaired
+
+    Technician->>MT: POST /api/maintenance/tickets/{id}/close
+    MT->>MQ: MachineRepaired
+    par
+        MQ->>P: resume paused orders (when no machine on the line is still down)
+    and
+        MQ->>T: clear the fault (every Telemetry replica)
+    end
+
+    MQ->>P: UnitsProduced … 500/500
+    P->>MQ: WorkOrderCompleted
+    MQ->>I: reserved material → consumed (logs LOW STOCK if under minimum)
+
+    Planner->>I: POST /api/inventory/PLASTIC-KG/restock {50}
+    I->>MQ: MaterialsRestocked
+    MQ->>P: retry Blocked orders
+```
+
+### Work order states
+
+```mermaid
+stateDiagram-v2
+    [*] --> Started: material reserved
+    [*] --> Blocked: not enough material
+    [*] --> Paused: material reserved, but line has a machine down
+    Blocked --> Started: MaterialsRestocked / POST retry
+    Started --> Paused: MachineFault on the line
+    Paused --> Started: MachineRepaired (no machine left down)
+    Started --> Completed: produced = quantity
+    Completed --> [*]
+```
+
+### Events
+
+| Event | Published by | Consumed by |
+|---|---|---|
+| `UnitsProduced` | Telemetry | Production |
+| `MachineFault` | Telemetry | Production, Maintenance |
+| `MachineRepaired` | Maintenance | Production, Telemetry (a temporary queue per pod) |
+| `WorkOrderCompleted` | Production | Inventory |
+| `MaterialsRestocked` | Inventory | Production |
+
+### Products and bill of materials
+
+| Product | Per unit |
+|---|---|
+| `BOTTLE` | 0.02 kg `PLASTIC-KG` + 1 `CAP` + 1 `LABEL` |
+| `JAR` | 0.25 kg `GLASS-KG` + 1 `LID` + 1 `LABEL` |
+
+Seed stock: 50 kg plastic, 100 kg glass, 3000 caps, 1000 lids, 4000 labels.
+
+---
+
+## Project structure
+
+```
+FactoryPulse/
+├── src/
+│   ├── FactoryPulse.Contracts/        # .proto files (gRPC) + event records (RabbitMQ)
+│   ├── FactoryPulse.ServiceDefaults/  # MassTransit setup, DB init with retry, health checks
+│   ├── FactoryPulse.Inventory/
+│   ├── FactoryPulse.Production/
+│   ├── FactoryPulse.Telemetry/
+│   ├── FactoryPulse.Maintenance/
+│   └── FactoryPulse.Simulator/
+├── k8s/                               # namespace, SQL Server, RabbitMQ, services, ingress
+├── Dockerfile                         # one Dockerfile, --build-arg PROJECT=<project>
+├── docker-compose.yml                 # whole system locally
+├── deploy-k8s.ps1                     # deploy to the current kubectl context
+└── .env.example
+```
+
+Ports: every service serves REST + `/healthz` on **8080** (HTTP/1.1); Inventory and Telemetry also serve gRPC on **8081** (HTTP/2).
+
+---
+
+## Run it with Docker Compose
+
+```powershell
+Copy-Item .env.example .env      # then set MSSQL_SA_PASSWORD (and DOCKERHUB_USER)
+docker compose up --build -d
+docker compose logs -f telemetry maintenance production
+```
+
+| URL | What |
+|---|---|
+| http://localhost:5001/api/workorders | Production |
+| http://localhost:5002/api/inventory | Inventory |
+| http://localhost:5003/api/maintenance/tickets | Maintenance |
+| http://localhost:15672 | RabbitMQ UI (guest / guest) |
+
+## Images on Docker Hub
+
+```powershell
+docker login
+docker compose build
+docker compose push          # pushes $DOCKERHUB_USER/factorypulse-<service>:$TAG
+```
+
+Images: `factorypulse-inventory`, `factorypulse-production`, `factorypulse-telemetry`,
+`factorypulse-maintenance`, `factorypulse-simulator`.
+
+## Deploy to Kubernetes
+
+Works on Docker Desktop Kubernetes, minikube (`minikube start --memory 6g`, `minikube addons enable ingress`) or kind.
+
+```powershell
+# 1. Ingress NGINX controller (skip on minikube: use the addon)
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.11.3/deploy/static/provider/cloud/deploy.yaml
+
+# 2. Deploy FactoryPulse (reads .env, creates the SQL Server secret, applies k8s/)
+./deploy-k8s.ps1
+kubectl -n factorypulse get pods -w
+
+# 3. Add to C:\Windows\System32\drivers\etc\hosts:   127.0.0.1 factorypulse.local
+curl http://factorypulse.local/api/inventory
+
+# Grow the factory floor to 10 machines
+kubectl -n factorypulse scale deployment simulator --replicas=10
+
+# RabbitMQ UI
+kubectl -n factorypulse port-forward svc/rabbitmq 15672:15672
+```
+
+---
+
+## Try the demo
+
+```powershell
+$api = "http://localhost:5001"          # or http://factorypulse.local through the ingress
+
+# 1. Create a work order: Inventory reserves 10 kg plastic, 500 caps, 500 labels over gRPC
+$order = Invoke-RestMethod "$api/api/workorders" -Method Post -ContentType application/json `
+         -Body '{"product":"BOTTLE","quantity":500,"lineId":"LINE-1"}'
+$order
+
+# 2. Watch the progress climb as the machines on LINE-1 stream their units
+Invoke-RestMethod "$api/api/workorders/$($order.id)"
+
+# 3. An order that is too big is Blocked
+Invoke-RestMethod "$api/api/workorders" -Method Post -ContentType application/json `
+         -Body '{"product":"JAR","quantity":2000,"lineId":"LINE-2"}'
+
+# 4. Wait for a machine to overheat (or set Simulator__FaultProbability higher), then:
+Invoke-RestMethod "http://localhost:5003/api/maintenance/tickets?status=Open"
+Invoke-RestMethod "$api/api/workorders?status=Paused"
+
+# 5. The technician fixes it, and the line resumes
+Invoke-RestMethod "http://localhost:5003/api/maintenance/tickets/<ticket-id>/close" -Method Post `
+         -ContentType application/json -Body '{"technician":"Omar","notes":"Replaced cooling fan"}'
+
+# 6. Restock glass, and the blocked JAR order starts by itself
+Invoke-RestMethod "http://localhost:5002/api/inventory/GLASS-KG/restock" -Method Post `
+         -ContentType application/json -Body '{"quantity":500}'
+Invoke-RestMethod "http://localhost:5002/api/inventory"
+```
+
+### REST API
+
+| Method | Path | Service |
+|---|---|---|
+| `GET` | `/api/workorders?status=Started` | Production |
+| `GET` | `/api/workorders/{id}` | Production |
+| `GET` | `/api/workorders/products` · `/api/workorders/lines` | Production |
+| `POST` | `/api/workorders` `{product, quantity, lineId}` | Production |
+| `POST` | `/api/workorders/{id}/retry` | Production |
+| `GET` | `/api/inventory` · `/api/inventory/reservations` | Inventory |
+| `POST` | `/api/inventory/{sku}/restock` `{quantity}` | Inventory |
+| `GET` | `/api/maintenance/machines` | Maintenance |
+| `GET` | `/api/maintenance/tickets?status=Open` | Maintenance |
+| `POST` | `/api/maintenance/tickets/{id}/close` `{technician, notes}` | Maintenance |
+
+### Configuration knobs
+
+| Setting | Default | Where |
+|---|---|---|
+| `Telemetry__MaxTemperature` / `Telemetry__MaxVibration` | 90 / 8 | Telemetry |
+| `Simulator__FaultProbability` | 0.003 per reading | Simulator |
+| `Simulator__IntervalMs` | 1000 | Simulator |
+| `Simulator__Lines` | `LINE-1,LINE-2` (each machine picks one from its name) | Simulator |
+
+---
+
+## Design notes and simplifications
+
+- Production processes all its events on one queue, **one message at a time**, so progress, pause and resume updates to the same order never race. That is also why Production runs with 1 replica.
+- Telemetry is stateless except for an in-memory "faulted machines" set. Every replica gets its own temporary queue for `MachineRepaired`, so all replicas clear the fault.
+- Reservations are idempotent per work order, so retrying `ReserveMaterials` never double-reserves.
+- Schema is created with `EnsureCreated` (no migrations) to keep the project small.
+
+## Ideas for next steps
+
+- **OEE** (Overall Equipment Effectiveness = availability × performance × quality) calculated from the events
+- Dead-letter queue handling and an outbox for publish-after-save
+- HPA on Telemetry, a small dashboard UI, OpenTelemetry tracing across gRPC + RabbitMQ
+- A saga that releases reservations when a work order is cancelled

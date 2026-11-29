@@ -1,0 +1,108 @@
+name: factorypulse
+
+x-dotnet-env: &dotnet-env
+  RabbitMq__Host: rabbitmq
+
+x-depends: &depends-on-infra
+  sqlserver:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqldata:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -C -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # management UI, guest / guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  inventory:
+    image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-inventory:${TAG:-latest}
+    build:
+      context: .
+      args:
+        PROJECT: FactoryPulse.Inventory
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__Inventory: Server=sqlserver,1433;Database=FactoryPulse_Inventory;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+    ports:
+      - "5002:8080"
+    depends_on: *depends-on-infra
+
+  production:
+    image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-production:${TAG:-latest}
+    build:
+      context: .
+      args:
+        PROJECT: FactoryPulse.Production
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__Production: Server=sqlserver,1433;Database=FactoryPulse_Production;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+      Services__InventoryGrpc: http://inventory:8081
+    ports:
+      - "5001:8080"
+    depends_on: *depends-on-infra
+
+  maintenance:
+    image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-maintenance:${TAG:-latest}
+    build:
+      context: .
+      args:
+        PROJECT: FactoryPulse.Maintenance
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__Maintenance: Server=sqlserver,1433;Database=FactoryPulse_Maintenance;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+    ports:
+      - "5003:8080"
+    depends_on: *depends-on-infra
+
+  telemetry:
+    image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-telemetry:${TAG:-latest}
+    build:
+      context: .
+      args:
+        PROJECT: FactoryPulse.Telemetry
+    environment:
+      <<: *dotnet-env
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  simulator:
+    image: ${DOCKERHUB_USER:-factorypulse}/factorypulse-simulator:${TAG:-latest}
+    build:
+      context: .
+      args:
+        PROJECT: FactoryPulse.Simulator
+    environment:
+      Simulator__TelemetryUrl: http://telemetry:8081
+      Simulator__Lines: LINE-1,LINE-2
+    deploy:
+      replicas: 4          # each container is one machine on the factory floor
+    depends_on:
+      - telemetry
+
+volumes:
+  sqldata:
