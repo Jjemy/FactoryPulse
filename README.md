@@ -207,14 +207,26 @@ docker compose logs -f telemetry maintenance production
 
 ## Images on Docker Hub
 
+Published images (tags `1.0.0` and `latest`):
+
+| Service | Image |
+|---|---|
+| Inventory | [`aghs/factorypulse-inventory`](https://hub.docker.com/r/aghs/factorypulse-inventory) |
+| Production | [`aghs/factorypulse-production`](https://hub.docker.com/r/aghs/factorypulse-production) |
+| Telemetry | [`aghs/factorypulse-telemetry`](https://hub.docker.com/r/aghs/factorypulse-telemetry) |
+| Maintenance | [`aghs/factorypulse-maintenance`](https://hub.docker.com/r/aghs/factorypulse-maintenance) |
+| Simulator | [`aghs/factorypulse-simulator`](https://hub.docker.com/r/aghs/factorypulse-simulator) |
+
+With `DOCKERHUB_USER=aghs` in `.env`, `docker compose pull && docker compose up -d` runs the published images without building.
+
+To build and publish a new version:
+
 ```powershell
 docker login
+# set TAG in .env, e.g. TAG=1.1.0
 docker compose build
 docker compose push          # pushes $DOCKERHUB_USER/factorypulse-<service>:$TAG
 ```
-
-Images: `factorypulse-inventory`, `factorypulse-production`, `factorypulse-telemetry`,
-`factorypulse-maintenance`, `factorypulse-simulator`.
 
 ## Deploy to Kubernetes
 
