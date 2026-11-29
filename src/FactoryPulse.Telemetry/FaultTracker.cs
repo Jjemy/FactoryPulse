@@ -6,6 +6,9 @@ public sealed class TelemetryOptions
 {
     public double MaxTemperature { get; set; } = 90;
     public double MaxVibration { get; set; } = 8;
+
+    /// <summary>A real machine cannot make more than this per reading; anything above is rejected.</summary>
+    public int MaxUnitsPerReading { get; set; } = 10;
 }
 
 /// <summary>

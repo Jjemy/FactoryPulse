@@ -2,6 +2,8 @@ name: factorypulse
 
 x-dotnet-env: &dotnet-env
   RabbitMq__Host: rabbitmq
+  RabbitMq__Username: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+  RabbitMq__Password: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
 
 x-depends: &depends-on-infra
   sqlserver:
@@ -17,7 +19,7 @@ services:
       MSSQL_PID: Developer
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"   # local machine only
     volumes:
       - sqldata:/var/opt/mssql
     healthcheck:
@@ -29,9 +31,11 @@ services:
 
   rabbitmq:
     image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
     ports:
-      - "5672:5672"
-      - "15672:15672"   # management UI, guest / guest
+      - "127.0.0.1:15672:15672"   # management UI (login from .env), local machine only
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s

@@ -45,8 +45,8 @@ public static class ServiceDefaultsExtensions
                 var rabbit = configuration.GetSection("RabbitMq");
                 cfg.Host(rabbit["Host"] ?? "localhost", rabbit["VirtualHost"] ?? "/", h =>
                 {
-                    h.Username(rabbit["Username"] ?? "guest");
-                    h.Password(rabbit["Password"] ?? "guest");
+                    h.Username(rabbit["Username"] ?? throw new InvalidOperationException("RabbitMq:Username is not configured"));
+                    h.Password(rabbit["Password"] ?? throw new InvalidOperationException("RabbitMq:Password is not configured"));
                 });
 
                 cfg.UseMessageRetry(r => r.Interval(3, TimeSpan.FromSeconds(2)));

@@ -304,6 +304,24 @@ Invoke-RestMethod "http://localhost:5002/api/inventory"
 - Reservations are idempotent per work order, so retrying `ReserveMaterials` never double-reserves.
 - Schema is created with `EnsureCreated` (no migrations) to keep the project small.
 
+## Security notes
+
+This is a learning project. What is in place:
+
+- No default credentials: SQL Server and RabbitMQ logins come from `.env` (git-ignored) or the Kubernetes secret, and the services fail at startup if the RabbitMQ login is missing.
+- With Docker Compose, SQL Server and the RabbitMQ UI listen on `127.0.0.1` only.
+- gRPC stays inside the cluster; only the REST paths go through the ingress.
+- Inventory rejects empty or non-positive reservation lines, merges duplicate SKUs, and checks idempotency inside the serializable transaction.
+- Telemetry rejects readings without a machine or line id, or with more than `Telemetry__MaxUnitsPerReading` (10) units.
+
+Not done yet (needed before anything like production):
+
+- **API authentication / roles**: JWT or OIDC on every REST group (for example a Technician role to close tickets), or oauth2-proxy in front of the ingress.
+- **Least-privilege SQL logins**: one login per service limited to its own database; `sa` only for provisioning.
+- **Machine identity**: mTLS client certificates or per-device tokens, so a machine cannot report as another one.
+- **NetworkPolicies**: only Production may reach Inventory's gRPC port, and only the simulators may reach Telemetry.
+- TLS on the ingress.
+
 ## Ideas for next steps
 
 - **OEE** (Overall Equipment Effectiveness = availability × performance × quality) calculated from the events

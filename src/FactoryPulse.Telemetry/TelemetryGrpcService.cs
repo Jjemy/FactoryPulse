@@ -37,6 +37,13 @@ public sealed class TelemetryGrpcService(IPublishEndpoint bus,
 
     private async Task HandleReadingAsync(MachineReading reading, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(reading.MachineId) || string.IsNullOrWhiteSpace(reading.LineId)
+            || reading.UnitsProduced < 0 || reading.UnitsProduced > _limits.MaxUnitsPerReading)
+        {
+            logger.LogWarning("Rejected invalid reading from {Machine} ({Units} units)", reading.MachineId, reading.UnitsProduced);
+            return;
+        }
+
         var at = DateTimeOffset.FromUnixTimeMilliseconds(reading.TimestampUnixMs).UtcDateTime;
         var reason = CheckLimits(reading);
 

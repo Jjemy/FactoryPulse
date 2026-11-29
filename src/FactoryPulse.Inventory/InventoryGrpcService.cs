@@ -15,20 +15,31 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
             throw new RpcException(new Status(StatusCode.InvalidArgument, "work_order_id must be a GUID"));
         }
 
+        if (request.Lines.Count == 0 || request.Lines.Any(l => string.IsNullOrWhiteSpace(l.Sku) || l.Quantity <= 0))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Every line needs a SKU and a positive quantity"));
+        }
+
+        // The same SKU twice in one request is merged, so the stock check sees the total.
+        var lines = request.Lines
+            .GroupBy(l => l.Sku)
+            .Select(g => new MaterialLine { Sku = g.Key, Quantity = g.Sum(l => l.Quantity) })
+            .ToList();
+
         var ct = context.CancellationToken;
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         // Idempotent: a retried call for the same work order must not reserve twice.
+        // Checked inside the serializable transaction so two concurrent retries cannot both pass.
         if (await db.Reservations.AnyAsync(r => r.WorkOrderId == workOrderId, ct))
         {
             return new ReserveMaterialsReply { Success = true };
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-
-        var skus = request.Lines.Select(l => l.Sku).ToList();
+        var skus = lines.Select(l => l.Sku).ToList();
         var materials = await db.Materials.Where(m => skus.Contains(m.Sku)).ToDictionaryAsync(m => m.Sku, ct);
 
-        var shortages = FindShortages(request.Lines, materials);
+        var shortages = FindShortages(lines, materials);
         if (shortages.Count > 0)
         {
             var reason = "Not enough material: " + string.Join(", ", shortages);
@@ -36,7 +47,7 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
             return new ReserveMaterialsReply { Success = false, Reason = reason };
         }
 
-        foreach (var line in request.Lines)
+        foreach (var line in lines)
         {
             materials[line.Sku].Reserved += line.Quantity;
             db.Reservations.Add(new Reservation

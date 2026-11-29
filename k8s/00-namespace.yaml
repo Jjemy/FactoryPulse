@@ -15,4 +15,4 @@ data:
   Simulator__Lines: LINE-1,LINE-2
   Telemetry__MaxTemperature: "90"
   Telemetry__MaxVibration: "8"
-# The Secret "factorypulse-secrets" (key MSSQL_SA_PASSWORD) is created by deploy-k8s.ps1 from .env
+# The Secret "factorypulse-secrets" (MSSQL_SA_PASSWORD, RABBITMQ_USER, RABBITMQ_PASSWORD) is created by deploy-k8s.ps1 from .env

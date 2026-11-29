@@ -14,6 +14,13 @@ spec:
       containers:
         - name: rabbitmq
           image: rabbitmq:3.13-management
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef: { name: factorypulse-secrets, key: RABBITMQ_USER }
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef: { name: factorypulse-secrets, key: RABBITMQ_PASSWORD }
           ports:
             - name: amqp
               containerPort: 5672

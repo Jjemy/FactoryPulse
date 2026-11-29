@@ -21,7 +21,7 @@ Get-Content $EnvFile | Where-Object { $_ -match '^\s*([A-Z_]+)\s*=\s*(.*)\s*$' }
     $settings[$Matches[1]] = $Matches[2]
 }
 
-foreach ($key in "DOCKERHUB_USER", "TAG", "MSSQL_SA_PASSWORD") {
+foreach ($key in "DOCKERHUB_USER", "TAG", "MSSQL_SA_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD") {
     if (-not $settings[$key]) { throw "$key is not set in $EnvFile" }
 }
 
@@ -31,6 +31,8 @@ kubectl apply -f (Join-Path $manifests "00-namespace.yaml")
 
 kubectl -n factorypulse create secret generic factorypulse-secrets `
     --from-literal=MSSQL_SA_PASSWORD=$($settings["MSSQL_SA_PASSWORD"]) `
+    --from-literal=RABBITMQ_USER=$($settings["RABBITMQ_USER"]) `
+    --from-literal=RABBITMQ_PASSWORD=$($settings["RABBITMQ_PASSWORD"]) `
     --dry-run=client -o yaml | kubectl apply -f -
 
 Get-ChildItem $manifests -Filter *.yaml | Where-Object Name -ne "00-namespace.yaml" | Sort-Object Name | ForEach-Object {

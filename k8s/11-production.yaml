@@ -20,6 +20,12 @@ spec:
           envFrom:
             - configMapRef: { name: factorypulse-config }
           env:
+            - name: RabbitMq__Username
+              valueFrom:
+                secretKeyRef: { name: factorypulse-secrets, key: RABBITMQ_USER }
+            - name: RabbitMq__Password
+              valueFrom:
+                secretKeyRef: { name: factorypulse-secrets, key: RABBITMQ_PASSWORD }
             - name: MSSQL_SA_PASSWORD
               valueFrom:
                 secretKeyRef: { name: factorypulse-secrets, key: MSSQL_SA_PASSWORD }
