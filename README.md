@@ -184,6 +184,7 @@ FactoryPulse/
 ├── docker-compose.yml                 # whole system locally
 ├── deploy-k8s.ps1                     # deploy to the current kubectl context
 ├── demo.ps1                           # run the business flow (Kubernetes ingress or -Compose)
+├── postman/                           # Postman collection + Kubernetes / Compose environments
 └── .env.example
 ```
 
@@ -274,6 +275,26 @@ The quickest way is the script, which runs every step below and closes tickets a
 ```powershell
 ./demo.ps1            # Kubernetes, through Ingress NGINX
 ./demo.ps1 -Compose   # Docker Compose
+```
+
+### Postman
+
+The [`postman/`](postman) folder has a collection with every REST endpoint and two environments:
+
+| File | Use |
+|---|---|
+| `FactoryPulse.postman_collection.json` | All endpoints, plus a **0. Business flow** folder with tests |
+| `FactoryPulse-Kubernetes.postman_environment.json` | Everything through Ingress NGINX on `http://localhost` (Host `factorypulse.local` is added for you) |
+| `FactoryPulse-Compose.postman_environment.json` | Docker Compose ports 5001 / 5002 / 5003 |
+
+1. In Postman, use **Import** and drop in the three files.
+2. Pick an environment in the top-right corner.
+3. Run the **0. Business flow** folder with the **Collection Runner**. It reserves material over gRPC, blocks an order, restocks to unblock it, and closes an open maintenance ticket. The ids it creates (`workOrderId`, `blockedWorkOrderId`, `ticketId`) are saved as collection variables and reused by the other folders.
+
+Every request also checks for server errors and a response time under 5 s. From the command line, with [Newman](https://www.npmjs.com/package/newman):
+
+```powershell
+npx newman run postman/FactoryPulse.postman_collection.json -e postman/FactoryPulse-Kubernetes.postman_environment.json --folder "0. Business flow"
 ```
 
 Or step by step against Docker Compose:

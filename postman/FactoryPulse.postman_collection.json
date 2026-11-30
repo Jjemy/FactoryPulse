@@ -1,0 +1,457 @@
+{
+  "info": {
+    "_postman_id": "6f5f2d4e-3c1a-4b8e-9a51-0f6b1c2d7e10",
+    "name": "FactoryPulse",
+    "description": "REST API of the FactoryPulse smart factory (Production, Inventory, Maintenance).\n\nPick an environment first:\n- **FactoryPulse - Kubernetes**: everything goes through Ingress NGINX on http://localhost with the Host header factorypulse.local.\n- **FactoryPulse - Docker Compose**: each service on its own port (5001 Production, 5002 Inventory, 5003 Maintenance).\n\nThe folder **0. Business flow** runs the whole story in order (Collection Runner friendly). Its requests save ids (workOrderId, blockedWorkOrderId, ticketId) into collection variables that the other folders reuse.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "plasticAvailableBefore", "value": "" },
+    { "key": "workOrderId", "value": "" },
+    { "key": "blockedWorkOrderId", "value": "" },
+    { "key": "ticketId", "value": "" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Ingress NGINX routes by host name; Docker Compose ignores the header.",
+          "const host = pm.environment.get('ingressHost');",
+          "if (host) {",
+          "    pm.request.headers.upsert({ key: 'Host', value: host });",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Runs after every request in the collection.",
+          "pm.test('no server error (5xx)', () => pm.expect(pm.response.code).to.be.below(500));",
+          "pm.test('responds within 5 s', () => pm.expect(pm.response.responseTime).to.be.below(5000));",
+          "if (pm.response.code === 404 && pm.environment.get('ingressHost')) {",
+          "    console.warn('404 through the ingress: is FactoryPulse deployed (kubectl -n factorypulse get pods) and is ingressHost right?');",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Business flow",
+      "description": "Run this folder with the Collection Runner: reserve material, block an order, restock to unblock it, then repair a faulted machine.",
+      "item": [
+        {
+          "name": "1. Raw material stock",
+          "request": {
+            "method": "GET",
+            "url": "{{inventoryUrl}}/api/inventory"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('PLASTIC-KG is stocked', () => {",
+                  "    const plastic = pm.response.json().find(m => m.sku === 'PLASTIC-KG');",
+                  "    pm.expect(plastic).to.be.an('object');",
+                  "    pm.collectionVariables.set('plasticAvailableBefore', plastic.available);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Create work order: 300 x BOTTLE on LINE-1",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"product\": \"BOTTLE\",\n  \"quantity\": 300,\n  \"lineId\": \"LINE-1\"\n}"
+            },
+            "url": "{{productionUrl}}/api/workorders",
+            "description": "Production calls Inventory over gRPC (ReserveMaterials). Status is Started, or Paused when LINE-1 has a machine down."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const order = pm.response.json();",
+                  "pm.test('material reserved (Started or Paused)', () => {",
+                  "    // Each run uses 6 kg of the 50 kg seed plastic; after ~8 runs restock it (Inventory > Restock material).",
+                  "    pm.expect(order.status, order.statusReason || '').to.be.oneOf(['Started', 'Paused']);",
+                  "});",
+                  "pm.collectionVariables.set('workOrderId', order.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3. Stock after reservation (6 kg plastic held)",
+          "request": {
+            "method": "GET",
+            "url": "{{inventoryUrl}}/api/inventory"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('300 bottles x 0.02 kg = 6 kg plastic reserved', () => {",
+                  "    const plastic = pm.response.json().find(m => m.sku === 'PLASTIC-KG');",
+                  "    const before = Number(pm.collectionVariables.get('plasticAvailableBefore'));",
+                  "    pm.expect(before - plastic.available).to.be.closeTo(6, 0.001);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4. Create work order that is too big: 2000 x JAR (Blocked)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"product\": \"JAR\",\n  \"quantity\": 2000,\n  \"lineId\": \"LINE-2\"\n}"
+            },
+            "url": "{{productionUrl}}/api/workorders",
+            "description": "Needs 500 kg glass and 2000 lids. On fresh stock this is Blocked with the shortage as the reason."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const order = pm.response.json();",
+                  "pm.test('Blocked for missing material', () => {",
+                  "    pm.expect(order.status).to.eql('Blocked');",
+                  "    pm.expect(order.statusReason).to.include('Not enough material');",
+                  "});",
+                  "pm.collectionVariables.set('blockedWorkOrderId', order.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5. Restock GLASS-KG +500",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"quantity\": 500\n}" },
+            "url": "{{inventoryUrl}}/api/inventory/GLASS-KG/restock"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6. Restock LID +1500 (publishes MaterialsRestocked)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"quantity\": 1500\n}" },
+            "url": "{{inventoryUrl}}/api/inventory/LID/restock"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "// Give Production a moment to consume MaterialsRestocked and retry the blocked order.",
+                  "setTimeout(() => {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "7. Blocked JAR order started by itself",
+          "request": {
+            "method": "GET",
+            "url": "{{productionUrl}}/api/workorders/{{blockedWorkOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const order = pm.response.json();",
+                  "pm.test('no longer Blocked', () => pm.expect(order.status, order.statusReason || '').to.be.oneOf(['Started', 'Paused', 'Completed']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8. Work order progress",
+          "request": {
+            "method": "GET",
+            "url": "{{productionUrl}}/api/workorders/{{workOrderId}}",
+            "description": "Machines stream units over gRPC to Telemetry, which publishes UnitsProduced. Send again to watch produced/progressPercent climb."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const order = pm.response.json();",
+                  "console.log(`${order.status} ${order.produced}/${order.quantity} (${order.progressPercent}%) ${order.statusReason || ''}`);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "9. Open maintenance tickets",
+          "request": {
+            "method": "GET",
+            "url": "{{maintenanceUrl}}/api/maintenance/tickets?status=Open",
+            "description": "A ticket opens automatically when a machine overheats (MachineFault event). Saves the first one as ticketId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const open = pm.response.json();",
+                  "pm.collectionVariables.set('ticketId', open.length ? open[0].id : '');",
+                  "console.log(`${open.length} open ticket(s)`);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "10. Technician closes the ticket (publishes MachineRepaired)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"technician\": \"Omar\",\n  \"notes\": \"Replaced cooling fan\"\n}"
+            },
+            "url": "{{maintenanceUrl}}/api/maintenance/tickets/{{ticketId}}/close",
+            "description": "Skipped when there is no open ticket. The machine goes Up and paused work orders on its line resume."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// pm.execution.skipRequest needs Postman 10.x+ / Newman 6.1+.",
+                  "if (!pm.collectionVariables.get('ticketId') && pm.execution && pm.execution.skipRequest) {",
+                  "    console.log('No open ticket (no machine has overheated yet): skipping.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('ticket closed', () => pm.expect(pm.response.json().status).to.eql('Closed'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Production",
+      "item": [
+        {
+          "name": "List work orders",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{productionUrl}}/api/workorders?status=",
+              "host": ["{{productionUrl}}"],
+              "path": ["api", "workorders"],
+              "query": [
+                { "key": "status", "value": "", "description": "Blocked | Started | Paused | Completed (empty = all)" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get work order",
+          "request": { "method": "GET", "url": "{{productionUrl}}/api/workorders/{{workOrderId}}" }
+        },
+        {
+          "name": "Create work order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"product\": \"BOTTLE\",\n  \"quantity\": 100,\n  \"lineId\": \"LINE-1\"\n}"
+            },
+            "url": "{{productionUrl}}/api/workorders",
+            "description": "product: BOTTLE | JAR, lineId: LINE-1 | LINE-2"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('workOrderId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create work order - unknown product (400)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"product\": \"CAR\",\n  \"quantity\": 5,\n  \"lineId\": \"LINE-1\"\n}"
+            },
+            "url": "{{productionUrl}}/api/workorders"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry blocked work order",
+          "request": {
+            "method": "POST",
+            "url": "{{productionUrl}}/api/workorders/{{blockedWorkOrderId}}/retry",
+            "description": "Only for Blocked orders; otherwise 409 Conflict."
+          }
+        },
+        {
+          "name": "Products",
+          "request": { "method": "GET", "url": "{{productionUrl}}/api/workorders/products" }
+        },
+        {
+          "name": "Lines with machines down",
+          "request": { "method": "GET", "url": "{{productionUrl}}/api/workorders/lines" }
+        }
+      ]
+    },
+    {
+      "name": "Inventory",
+      "item": [
+        {
+          "name": "Stock",
+          "request": { "method": "GET", "url": "{{inventoryUrl}}/api/inventory" }
+        },
+        {
+          "name": "Reservations",
+          "request": { "method": "GET", "url": "{{inventoryUrl}}/api/inventory/reservations" }
+        },
+        {
+          "name": "Restock material",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"quantity\": 25\n}" },
+            "url": {
+              "raw": "{{inventoryUrl}}/api/inventory/:sku/restock",
+              "host": ["{{inventoryUrl}}"],
+              "path": ["api", "inventory", ":sku", "restock"],
+              "variable": [
+                { "key": "sku", "value": "PLASTIC-KG", "description": "PLASTIC-KG | GLASS-KG | CAP | LID | LABEL" }
+              ]
+            },
+            "description": "Publishes MaterialsRestocked; Production retries Blocked work orders."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Maintenance",
+      "item": [
+        {
+          "name": "Machines",
+          "request": { "method": "GET", "url": "{{maintenanceUrl}}/api/maintenance/machines" }
+        },
+        {
+          "name": "Tickets",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{maintenanceUrl}}/api/maintenance/tickets?status=Open",
+              "host": ["{{maintenanceUrl}}"],
+              "path": ["api", "maintenance", "tickets"],
+              "query": [{ "key": "status", "value": "Open", "description": "Open | Closed (remove for all)" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const open = pm.response.json().filter(t => t.status === 'Open');",
+                  "if (open.length) { pm.collectionVariables.set('ticketId', open[0].id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Close ticket",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"technician\": \"Omar\",\n  \"notes\": \"Replaced cooling fan\"\n}"
+            },
+            "url": "{{maintenanceUrl}}/api/maintenance/tickets/{{ticketId}}/close",
+            "description": "409 Conflict when the ticket is already closed."
+          }
+        }
+      ]
+    }
+  ]
+}
