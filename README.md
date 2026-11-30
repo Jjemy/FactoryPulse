@@ -183,6 +183,7 @@ FactoryPulse/
 ├── Dockerfile                         # one Dockerfile, --build-arg PROJECT=<project>
 ├── docker-compose.yml                 # whole system locally
 ├── deploy-k8s.ps1                     # deploy to the current kubectl context
+├── demo.ps1                           # run the business flow (Kubernetes ingress or -Compose)
 └── .env.example
 ```
 
@@ -230,32 +231,55 @@ docker compose push          # pushes $DOCKERHUB_USER/factorypulse-<service>:$TA
 
 ## Deploy to Kubernetes
 
-Works on Docker Desktop Kubernetes, minikube (`minikube start --memory 6g`, `minikube addons enable ingress`) or kind.
+Tested on **Docker Desktop 4.100 Kubernetes (kind, 1 node, v1.36.1)** with Ingress NGINX v1.12.1.
+Also works on minikube (`minikube start --memory 6g`, `minikube addons enable ingress`) or plain kind.
 
 ```powershell
 # 1. Ingress NGINX controller (skip on minikube: use the addon)
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.11.3/deploy/static/provider/cloud/deploy.yaml
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.1/deploy/static/provider/cloud/deploy.yaml
+kubectl -n ingress-nginx wait --for=condition=Ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
-# 2. Deploy FactoryPulse (reads .env, creates the SQL Server secret, applies k8s/)
+# 2. Deploy FactoryPulse (reads .env, creates the secret, applies k8s/ with the Docker Hub images)
 ./deploy-k8s.ps1
 kubectl -n factorypulse get pods -w
 
-# 3. Add to C:\Windows\System32\drivers\etc\hosts:   127.0.0.1 factorypulse.local
-curl http://factorypulse.local/api/inventory
+# 3. Call it through the ingress (Docker Desktop publishes the ingress on localhost:80).
+#    Either send the Host header, or add "127.0.0.1 factorypulse.local" to C:\Windows\System32\drivers\etc\hosts
+curl.exe -H "Host: factorypulse.local" http://localhost/api/inventory
+
+# 4. Run the whole business flow through the ingress
+./demo.ps1
 
 # Grow the factory floor to 10 machines
 kubectl -n factorypulse scale deployment simulator --replicas=10
 
-# RabbitMQ UI
+# RabbitMQ UI (login = RABBITMQ_USER / RABBITMQ_PASSWORD from .env)
 kubectl -n factorypulse port-forward svc/rabbitmq 15672:15672
 ```
+
+### Kubernetes notes
+
+- Every simulator pod is one machine, and the pod name is the machine id (e.g. `simulator-7f8f88dcd5-5hvs2`).
+- Inventory, Production and Maintenance have a **startup probe** (up to 5 min), because they wait for SQL Server before listening. Liveness checks only start after it passes, so a slow SQL Server start does not cause restart loops.
+- SQL Server uses `imagePullPolicy: IfNotPresent`. The image is 1.7 GB; on a slow connection, the first pull takes a while.
+- On Docker Desktop, Kubernetes **1.37.0** failed to start in kind mode (`kubeadm.k8s.io/v1beta3` config rejected). **1.36.1** works.
+- Docker Desktop needs several GB free on the drive that holds its disk image (C: by default), or the engine hangs.
 
 ---
 
 ## Try the demo
 
+The quickest way is the script, which runs every step below and closes tickets as the technician:
+
 ```powershell
-$api = "http://localhost:5001"          # or http://factorypulse.local through the ingress
+./demo.ps1            # Kubernetes, through Ingress NGINX
+./demo.ps1 -Compose   # Docker Compose
+```
+
+Or step by step against Docker Compose:
+
+```powershell
+$api = "http://localhost:5001"
 
 # 1. Create a work order: Inventory reserves 10 kg plastic, 500 caps, 500 labels over gRPC
 $order = Invoke-RestMethod "$api/api/workorders" -Method Post -ContentType application/json `

@@ -29,6 +29,7 @@ spec:
       containers:
         - name: sqlserver
           image: mcr.microsoft.com/mssql/server:2022-latest
+          imagePullPolicy: IfNotPresent   # 1.7 GB; reuse a pre-loaded image instead of pulling ":latest" every start
           ports:
             - containerPort: 1433
           env:

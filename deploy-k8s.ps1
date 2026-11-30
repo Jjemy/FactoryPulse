@@ -4,7 +4,7 @@
   fills the image names into the manifests and applies them.
 
   Prerequisite: ingress-nginx installed in the cluster, e.g.
-    kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.11.3/deploy/static/provider/cloud/deploy.yaml
+    kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.1/deploy/static/provider/cloud/deploy.yaml
 #>
 param(
     [string]$EnvFile = (Join-Path $PSScriptRoot ".env")
@@ -43,4 +43,4 @@ Get-ChildItem $manifests -Filter *.yaml | Where-Object Name -ne "00-namespace.ya
 
 Write-Host ""
 Write-Host "Deployed. Watch the pods with:  kubectl -n factorypulse get pods -w"
-Write-Host "Add '127.0.0.1 factorypulse.local' to your hosts file, then: curl http://factorypulse.local/api/workorders"
+Write-Host "Then: curl.exe -H 'Host: factorypulse.local' http://localhost/api/workorders   (or run ./demo.ps1)"
